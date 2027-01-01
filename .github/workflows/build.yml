@@ -11,15 +11,9 @@ on:
         options:
           - release_arm64
           - debug_arm64
-  push:
-    branches: [main, master]
-    paths-ignore:
-      - 'README.md'
-      - '.gitignore'
-
 concurrency:
   group: customtg-ios-build
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build:
