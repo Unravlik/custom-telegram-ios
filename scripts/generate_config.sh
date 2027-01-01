@@ -1,37 +1,25 @@
 #!/usr/bin/env bash
-# Generates the JSON build configuration for Telegram-iOS Make.py from GitHub Variables.
+# Takes upstream's appstore configuration as a base and injects our own API credentials.
+# Bundle ID / team ID stay upstream's for the build phase; the finished IPA is re-signed
+# with the owner's certificate and provisioning profile afterwards.
 set -euo pipefail
 
-OUT="$1"
+SOURCE_DIR="$1"
+OUT="$2"
 
-python3 - "$OUT" <<'PY'
+python3 - "$SOURCE_DIR/build-system/appstore-configuration.json" "$OUT" <<'PY'
 import json
-import os
 import sys
 
+with open(sys.argv[1], encoding="utf-8") as f:
+    config = json.load(f)
 
-def flag(name, default="false"):
-    return os.environ.get(name, default).strip().lower() == "true"
+config["api_id"] = sys.env["API_ID"].strip()
+config["api_hash"] = sys.env["API_HASH"].strip()
 
-
-config = {
-    "bundle_id": os.environ["BUNDLE_ID"].strip(),
-    "api_id": os.environ["API_ID"].strip(),
-    "api_hash": os.environ["API_HASH"].strip(),
-    "team_id": os.environ["TEAM_ID"].strip(),
-    "is_internal_build": "false",
-    "is_appstore_build": "true" if flag("IS_APPSTORE_BUILD") else "false",
-    "appstore_id": os.environ.get("APPSTORE_ID", "").strip(),
-    "app_specific_url_scheme": os.environ.get("URL_SCHEME", "tg").strip(),
-    "premium_iap_product_id": os.environ.get("PREMIUM_IAP_PRODUCT_ID", "").strip(),
-    "enable_siri": flag("ENABLE_SIRI"),
-    "enable_icloud": flag("ENABLE_ICLOUD"),
-}
-
-with open(sys.argv[1], "w", encoding="utf-8") as f:
+with open(sys.argv[2], "w", encoding="utf-8") as f:
     json.dump(config, f, indent=4)
     f.write("\n")
 
-# Never print values: BUNDLE_ID / TEAM_ID / API_ID / API_HASH are GitHub Secrets.
-print("Generated configuration with keys:", ", ".join(config.keys()))
+print("Generated build configuration (API credentials redacted)")
 PY

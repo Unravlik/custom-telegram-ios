@@ -18,12 +18,12 @@ on:
       - '.gitignore'
 
 concurrency:
-  group: telegram-ios-build
+  group: customtg-ios-build
   cancel-in-progress: false
 
 jobs:
   build:
-    name: Build IPA on xcode-27
+    name: Build and sign IPA on xcode-27
     runs-on: xcode-27
     timeout-minutes: 360
 
@@ -32,13 +32,8 @@ jobs:
       UPSTREAM_REF: ${{ vars.UPSTREAM_REF || 'master' }}
       MIN_IOS_VERSION: ${{ vars.MIN_IOS_VERSION || '16.0' }}
       APP_NAME: ${{ vars.APP_NAME || 'CustomTG' }}
-      URL_SCHEME: ${{ vars.URL_SCHEME || 'tg' }}
-      ENABLE_SIRI: ${{ vars.ENABLE_SIRI || 'false' }}
-      ENABLE_ICLOUD: ${{ vars.ENABLE_ICLOUD || 'false' }}
-      IS_APPSTORE_BUILD: ${{ vars.IS_APPSTORE_BUILD || 'false' }}
       BUILD_CONFIGURATION: ${{ inputs.configuration || 'release_arm64' }}
-      # Secrets: injected only at runtime, masked in logs, never stored in the repo.
-      # BUNDLE_ID and TEAM_ID are derived automatically from the .mobileprovision.
+      # Secrets: injected at runtime, masked in logs, never stored in the repo
       API_ID: ${{ secrets.API_ID }}
       API_HASH: ${{ secrets.API_HASH }}
 
@@ -87,19 +82,13 @@ jobs:
               exit 1
             fi
           done
-          if [ -z "${P12:-}" ]; then
-            echo "::error::Secret SIGNING_P12_BASE64 is not set"
-            exit 1
-          fi
-          if [ -z "${PROFILES:-}" ]; then
-            echo "::error::Secret SIGNING_PROFILES_BASE64 is not set"
-            exit 1
-          fi
-          if [ -z "${IPA_PASSWORD:-}" ]; then
-            echo "::error::Secret IPA_PASSWORD is not set"
-            exit 1
-          fi
-          echo "Config OK (secrets present, min_ios=$MIN_IOS_VERSION, app=$APP_NAME)"
+          for var in P12 PROFILES IPA_PASSWORD; do
+            if [ -z "${!var:-}" ]; then
+              echo "::error::Secret ${var} is not set"
+              exit 1
+            fi
+          done
+          echo "Secrets present (min_ios=$MIN_IOS_VERSION, app=$APP_NAME)"
 
       - name: Apply customizations and patches
         run: |
@@ -111,18 +100,8 @@ jobs:
               patch -p1 -d "$SOURCE_DIR" < "$patch"
             done
           fi
-
-      - name: Import signing material and generate build configuration
-        env:
-          SIGNING_P12_BASE64: ${{ secrets.SIGNING_P12_BASE64 }}
-          SIGNING_P12_PASSWORD: ${{ secrets.SIGNING_P12_PASSWORD }}
-          SIGNING_PROFILES_BASE64: ${{ secrets.SIGNING_PROFILES_BASE64 }}
-        run: |
-          set -euo pipefail
-          bash "$GITHUB_WORKSPACE/ci/scripts/prepare_codesigning.sh" \
-            "$SOURCE_DIR" "$GITHUB_WORKSPACE/codesigning"
-          bash "$GITHUB_WORKSPACE/ci/scripts/generate_config.sh" "$GITHUB_WORKSPACE/generated-configuration.json"
-          echo "CODESIGNING_DIR=$GITHUB_WORKSPACE/codesigning" >> "$GITHUB_ENV"
+          bash "$GITHUB_WORKSPACE/ci/scripts/generate_config.sh" \
+            "$SOURCE_DIR" "$GITHUB_WORKSPACE/generated-configuration.json"
           echo "CONFIG_PATH=$GITHUB_WORKSPACE/generated-configuration.json" >> "$GITHUB_ENV"
 
       - name: Restore Bazel disk cache (opt-in)
@@ -134,7 +113,7 @@ jobs:
           restore-keys: |
             bazel-${{ env.UPSTREAM_REF }}-
 
-      - name: Build IPA
+      - name: Build IPA (upstream fake-signing stage)
         working-directory: ${{ env.SOURCE_DIR }}
         run: |
           set -euo pipefail
@@ -148,22 +127,41 @@ jobs:
             CACHE_ARGS="--cacheDir=$RUNNER_TEMP/bazel-disk-cache"
           fi
 
+          python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
           python3 -u build-system/Make/Make.py \
             --bazelUserRoot="/private/var/tmp/_bazel_containerhost" \
             $CACHE_ARGS \
             build \
             --configurationPath="$CONFIG_PATH" \
-            --codesigningInformationPath="$CODESIGNING_DIR" \
+            --codesigningInformationPath=build-system/fake-codesigning \
             --configuration="$BUILD_CONFIGURATION" \
             --buildNumber="$BUILD_NUMBER" \
             --outputBuildArtifactsPath="$GITHUB_WORKSPACE/artifacts"
 
-      - name: Verify IPA
+      - name: Import real signing material
+        env:
+          SIGNING_P12_BASE64: ${{ secrets.SIGNING_P12_BASE64 }}
+          SIGNING_P12_PASSWORD: ${{ secrets.SIGNING_P12_PASSWORD }}
+          SIGNING_PROFILES_BASE64: ${{ secrets.SIGNING_PROFILES_BASE64 }}
         run: |
           set -euo pipefail
-          IPA="$GITHUB_WORKSPACE/artifacts/Telegram.ipa"
+          bash "$GITHUB_WORKSPACE/ci/scripts/prepare_codesigning.sh" \
+            "$SOURCE_DIR" "$GITHUB_WORKSPACE/codesigning"
+
+      - name: Re-sign IPA with owner certificate
+        run: |
+          set -euo pipefail
+          bash "$GITHUB_WORKSPACE/ci/scripts/resign_ipa.sh" \
+            "$GITHUB_WORKSPACE/artifacts/Telegram.ipa" \
+            "$GITHUB_WORKSPACE/artifacts/Telegram-signed.ipa" \
+            "$SIGNING_PROFILE" "$SIGNING_IDENTITY"
+
+      - name: Verify signed IPA
+        run: |
+          set -euo pipefail
+          IPA="$GITHUB_WORKSPACE/artifacts/Telegram-signed.ipa"
           test -s "$IPA"
-          unzip -l "$IPA" | head -n 30
+          unzip -l "$IPA" | head -n 25
           echo "IPA size: $(du -h "$IPA" | cut -f1)"
 
       - name: Encrypt artifacts
@@ -172,17 +170,17 @@ jobs:
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/artifacts"
-          openssl enc -aes-256-cbc -pbkdf2 -salt -in Telegram.ipa -out Telegram.ipa.enc -pass env:IPA_PASSWORD
+          openssl enc -aes-256-cbc -pbkdf2 -salt -in Telegram-signed.ipa -out Telegram.ipa.enc -pass env:IPA_PASSWORD
           if [ -f Telegram.DSYMs.zip ]; then
             openssl enc -aes-256-cbc -pbkdf2 -salt -in Telegram.DSYMs.zip -out Telegram.DSYMs.zip.enc -pass env:IPA_PASSWORD
           fi
-          rm -f Telegram.ipa Telegram.DSYMs.zip
+          rm -f Telegram.ipa Telegram-signed.ipa Telegram.DSYMs.zip
           shasum -a 256 *.enc
 
       - name: Upload encrypted artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Telegram-ios-${{ env.APP_VERSION }}-${{ env.BUILD_NUMBER }}-${{ env.BUILD_CONFIGURATION }}-enc
+          name: CustomTG-${{ env.APP_VERSION }}-${{ env.BUILD_NUMBER }}-${{ env.BUILD_CONFIGURATION }}-enc
           path: artifacts/*.enc
           if-no-files-found: error
           retention-days: 30
