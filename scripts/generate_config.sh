@@ -9,13 +9,14 @@ OUT="$2"
 
 python3 - "$SOURCE_DIR/build-system/appstore-configuration.json" "$OUT" <<'PY'
 import json
+import os
 import sys
 
 with open(sys.argv[1], encoding="utf-8") as f:
     config = json.load(f)
 
-config["api_id"] = sys.env["API_ID"].strip()
-config["api_hash"] = sys.env["API_HASH"].strip()
+config["api_id"] = os.environ["API_ID"].strip()
+config["api_hash"] = os.environ["API_HASH"].strip()
 
 with open(sys.argv[2], "w", encoding="utf-8") as f:
     json.dump(config, f, indent=4)
