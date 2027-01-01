@@ -1,0 +1,10 @@
+# Local scratch / temporary files
+tmp/
+temp/
+*.ipa
+*.zip
+*.p12
+*.mobileprovision
+*.pem
+*.base64
+.env
