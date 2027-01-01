@@ -119,7 +119,7 @@ jobs:
 
           CACHE_ARGS=""
           if [ "${ENABLE_BAZEL_CACHE:-true}" != "false" ]; then
-            CACHE_ARGS="--cacheDir=$RUNNER_TEMP/bazel-disk-cache --experimental_disk_cache_gc_max_size=8G"
+            CACHE_ARGS="--cacheDir=$RUNNER_TEMP/bazel-disk-cache --experimental_disk_cache_gc_max_size=4G"
           fi
 
           python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
