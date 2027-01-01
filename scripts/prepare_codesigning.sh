@@ -53,7 +53,7 @@ fi
 # Import certificate into the 'temp.keychain' created by ImportCertificates.py.
 (cd "$SOURCE_DIR" && python3 build-system/Make/ImportCertificates.py --path "$TARGET_DIR/certs")
 
-IDENTITY="$(security find-identity -v -p codesigning temp.keychain \
+IDENTITY="$(security find-identity -v -p codesigning \
   | grep -oE '"[^"]+"' | head -n 1 | tr -d '"')"
 if [ -z "$IDENTITY" ]; then
   echo "::error::No usable codesigning identity found in imported certificate"
