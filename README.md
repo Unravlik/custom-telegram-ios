@@ -4,47 +4,43 @@
 Клон `TelegramMessenger/Telegram-iOS` со всеми submodule, Bazel, Xcode и сборка IPA выполняются
 исключительно на GitHub Actions раннере `xcode-27` (Xcode 27.1 / macOS 27, совпадает с `versions.json` upstream).
 
+## Схема приватности и безлимита
+
+- **Репозиторий публичный** → GitHub-hosted macOS-раннеры бесплатны и безлимитны (в приватном репо на Free было бы ~200 macOS-минут/месяц, что хватает на 1–2 сборки). Публикация кода форка к тому же требуется README upstream.
+- **Все ключи и идентификаторы — только в GitHub Secrets**: `API_ID`, `API_HASH`, `BUNDLE_ID`, `TEAM_ID`, `.p12`, `.mobileprovision`, `IPA_PASSWORD`. Они вводятся в env раннера во время запуска и маскируются в логах; в файлах репо их нет.
+  > Важно: обычные GitHub Variables в публичном репо видны всем, поэтому в Variables лежат только несекретные дефолты.
+- **IPA не выкладывается открыто**: перед `upload-artifact` он шифруется `openssl aes-256-cbc -pbkdf2` паролем из `IPA_PASSWORD`, в артефакт попадает только `*.enc`.
+
 ## План по версиям iOS
 
-1. **Этап 1 (текущий):** `minimum_os_version = 16.0` (upstream master держит 15.0, поэтому 16+ собирается без патчей API).
+1. **Этап 1 (текущий):** `minimum_os_version = 16.0` (upstream master держит 15.0, поэтому 16+ собирается без патчей API). Все расширения включены.
 2. **Этап 2:** постепенное снижение `MIN_IOS_VERSION` (15 → 14 → 13 → …) с патчами API/расширений.
-   Ниже ~14/15 потребуется отдельный более старый Xcode + более старый тег upstream — это отдельная работа.
+   Ниже ~14/15 потребуется отдельный более старый Xcode + более старый тег upstream.
 
-## Настройка приватного репозитория
+## Настройка
 
-Создать **private** repo на GitHub и запушить сюда (`git init` уже сделан):
+### GitHub Variables (Settings → Secrets and variables → Variables) — только несекретные
 
-```powershell
-git remote add origin https://github.com/<you>/<repo>.git
-git add -A
-git commit -m "Initial CI scaffold"
-git branch -M main
-git push -u origin main
-```
-
-### GitHub Variables (Settings → Secrets and variables → Variables)
-
-| Variable | Обязательная | Пояснение |
+| Variable | Default | Пояснение |
 |---|---|---|
-| `BUNDLE_ID` | да | свой bundle id, например `com.example.customtg` |
-| `TEAM_ID` | да | Team ID из Apple Developer / сертификата |
-| `API_ID` | да | свой `api_id` с https://my.telegram.org/apps |
-| `API_HASH` | да | свой `api_hash` |
-| `MIN_IOS_VERSION` | нет | default `16.0` |
-| `APP_NAME` | нет | default `CustomTG` (не используем имя/логотип Telegram) |
-| `UPSTREAM_REF` | нет | default `master` (тег или коммит upstream) |
-| `URL_SCHEME` | нет | default `tg` |
-| `ENABLE_SIRI` / `ENABLE_ICLOUD` | нет | default `false` |
-| `IS_APPSTORE_BUILD` / `APPSTORE_ID` | нет | default `false` / пусто |
-| `CREATE_RELEASE` | нет | `true` — создавать prerelease с IPA в приватном репо |
+| `MIN_IOS_VERSION` | `16.0` | минимальная версия iOS |
+| `APP_NAME` | `CustomTG` | имя приложения (не используем имя/логотип Telegram) |
+| `UPSTREAM_REF` | `master` | тег/ветка/коммит upstream |
+| `URL_SCHEME` | `tg` | кастомная схема URL |
+| `ENABLE_SIRI` / `ENABLE_ICLOUD` | `false` | entitlements |
+| `ENABLE_BAZEL_CACHE` | `false` | `true` — кэш Bazel между запусками (лимит кэша GitHub 10 ГБ) |
 
-### GitHub Secrets (Settings → Secrets and variables → Actions)
+### GitHub Secrets (Settings → Secrets and variables → Actions) — всё чувствительное
 
-| Secret | Обязательная | Пояснение |
-|---|---|---|
-| `SIGNING_P12_BASE64` | да | base64 от `.p12` (Apple Distribution / Enterprise / Development) |
-| `SIGNING_P12_PASSWORD` | нет | пароль p12; если задан, CI переэкспортирует p12 без пароля (Make.py импортирует с `-P ''`) |
-| `SIGNING_PROFILES_BASE64` | да | base64 от `.zip` со всеми `.mobileprovision` |
+| Secret | Пояснение |
+|---|---|
+| `API_ID` / `API_HASH` | свои с https://my.telegram.org/apps |
+| `BUNDLE_ID` | свой bundle id, например `com.unravlik.customtg` |
+| `TEAM_ID` | Team ID из Apple Developer / сертификата |
+| `SIGNING_P12_BASE64` | base64 `.p12` (Apple Distribution / Enterprise / Development) |
+| `SIGNING_P12_PASSWORD` | пароль p12, если есть (CI переэкспортирует без пароля) |
+| `SIGNING_PROFILES_BASE64` | base64 `.zip` со всеми `.mobileprovision` |
+| `IPA_PASSWORD` | пароль шифрования артефакта (придумать свой, не публиковать) |
 
 Получить base64 на Windows (PowerShell):
 
@@ -53,13 +49,13 @@ git push -u origin main
 [Convert]::ToBase64String([IO.File]::ReadAllBytes("profiles.zip")) | Set-Clipboard
 ```
 
-#### Профили подписи
+#### Профили подписи (все расширения включены)
 
 `Make.py` сопоставляет профили по `application-identifier` = `<TEAM_ID>.<BUNDLE_ID><suffix>`:
 
-| suffix | имя файла профиля | обязателен |
+| suffix | имя | обязателен |
 |---|---|---|
-| `` (пусто) | `Telegram` | да |
+| `` (пусто) | `Telegram` | да (должен содержать `aps-environment`) |
 | `.Share` | `Share` | да |
 | `.NotificationContent` | `NotificationContent` | да |
 | `.NotificationService` | `NotificationService` | да |
@@ -70,18 +66,20 @@ git push -u origin main
 | `.watchkitapp.watchkitextension` | `WatchExtension` | нет |
 | `.WidgetRuntime` | `WidgetRuntime` | нет |
 
-Главный профиль (`Telegram`) обязан содержать `aps-environment` в entitlements — иначе `Make.py` прервётся.
+## Запуск и расшифровка
 
-## Запуск
+Actions → **Build custom Telegram iOS** → **Run workflow** → `release_arm64` (или `debug_arm64` для быстрой проверки).
+Скачай `Telegram-ios-...-enc`, расшифруй:
 
-Actions → **Build custom Telegram iOS** → **Run workflow** → выбрать `release_arm64` (или `debug_arm64` для быстрой проверки).
-Готовый `Telegram.ipa` и `Telegram.DSYMs.zip` появятся в артефактах запуска (или в prerelease при `CREATE_RELEASE=true`).
+```powershell
+$env:IPA_PASSWORD = "<твой пароль>"
+openssl enc -d -aes-256-cbc -pbkdf2 -in Telegram.ipa.enc -out Telegram.ipa -pass env:IPA_PASSWORD
+```
 
 ## Кастомизация
 
 - `scripts/apply_customizations.sh` — `minimum_os_version` и `CFBundleDisplayName`.
 - `patches/*.patch` — unified diff против `TelegramMessenger/Telegram-iOS` (`patch -p1`), применяются по порядку перед сборкой.
-- Локальные патчи можно готовить по исходникам upstream, не качая их себе: смотреть файлы можно через GitHub / `raw.githubusercontent.com`.
 
 ## Требования Telegram к форкам
 

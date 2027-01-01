@@ -28,20 +28,20 @@ jobs:
     timeout-minutes: 360
 
     env:
+      # Public Variables: non-sensitive defaults only
       UPSTREAM_REF: ${{ vars.UPSTREAM_REF || 'master' }}
       MIN_IOS_VERSION: ${{ vars.MIN_IOS_VERSION || '16.0' }}
       APP_NAME: ${{ vars.APP_NAME || 'CustomTG' }}
-      BUNDLE_ID: ${{ vars.BUNDLE_ID }}
-      TEAM_ID: ${{ vars.TEAM_ID }}
-      API_ID: ${{ vars.API_ID }}
-      API_HASH: ${{ vars.API_HASH }}
       URL_SCHEME: ${{ vars.URL_SCHEME || 'tg' }}
-      APPSTORE_ID: ${{ vars.APPSTORE_ID || '' }}
-      PREMIUM_IAP_PRODUCT_ID: ${{ vars.PREMIUM_IAP_PRODUCT_ID || '' }}
       ENABLE_SIRI: ${{ vars.ENABLE_SIRI || 'false' }}
       ENABLE_ICLOUD: ${{ vars.ENABLE_ICLOUD || 'false' }}
       IS_APPSTORE_BUILD: ${{ vars.IS_APPSTORE_BUILD || 'false' }}
       BUILD_CONFIGURATION: ${{ inputs.configuration || 'release_arm64' }}
+      # Secrets: injected only at runtime, masked in logs, never stored in the repo
+      BUNDLE_ID: ${{ secrets.BUNDLE_ID }}
+      TEAM_ID: ${{ secrets.TEAM_ID }}
+      API_ID: ${{ secrets.API_ID }}
+      API_HASH: ${{ secrets.API_HASH }}
 
     steps:
       - name: Checkout CI scripts
@@ -75,15 +75,16 @@ jobs:
           mv "$GITHUB_WORKSPACE/upstream" /Users/Shared/telegram-ios
           echo "SOURCE_DIR=/Users/Shared/telegram-ios" >> "$GITHUB_ENV"
 
-      - name: Verify required variables and secrets
+      - name: Verify required secrets
         env:
           P12: ${{ secrets.SIGNING_P12_BASE64 }}
           PROFILES: ${{ secrets.SIGNING_PROFILES_BASE64 }}
+          IPA_PASSWORD: ${{ secrets.IPA_PASSWORD }}
         run: |
           set -euo pipefail
           for var in BUNDLE_ID TEAM_ID API_ID API_HASH; do
             if [ -z "${!var:-}" ]; then
-              echo "::error::GitHub Variable $var is not set (Settings -> Secrets and variables -> Variables)"
+              echo "::error::Secret $var is not set (Settings -> Secrets and variables -> Actions)"
               exit 1
             fi
           done
@@ -95,7 +96,11 @@ jobs:
             echo "::error::Secret SIGNING_PROFILES_BASE64 is not set"
             exit 1
           fi
-          echo "Config OK: bundle=$BUNDLE_ID team=$TEAM_ID min_ios=$MIN_IOS_VERSION app=$APP_NAME"
+          if [ -z "${IPA_PASSWORD:-}" ]; then
+            echo "::error::Secret IPA_PASSWORD is not set"
+            exit 1
+          fi
+          echo "Config OK (secrets present, min_ios=$MIN_IOS_VERSION, app=$APP_NAME)"
 
       - name: Apply customizations and patches
         run: |
@@ -121,6 +126,15 @@ jobs:
           echo "CODESIGNING_DIR=$GITHUB_WORKSPACE/codesigning" >> "$GITHUB_ENV"
           echo "CONFIG_PATH=$GITHUB_WORKSPACE/generated-configuration.json" >> "$GITHUB_ENV"
 
+      - name: Restore Bazel disk cache (opt-in)
+        if: vars.ENABLE_BAZEL_CACHE == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/bazel-disk-cache
+          key: bazel-${{ env.UPSTREAM_REF }}-${{ github.run_id }}
+          restore-keys: |
+            bazel-${{ env.UPSTREAM_REF }}-
+
       - name: Build IPA
         working-directory: ${{ env.SOURCE_DIR }}
         run: |
@@ -130,8 +144,14 @@ jobs:
           APP_VERSION=$(python3 -c 'import json; print(json.load(open("versions.json"))["app"])')
           echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
 
+          CACHE_ARGS=""
+          if [ -d "$RUNNER_TEMP/bazel-disk-cache" ]; then
+            CACHE_ARGS="--cacheDir=$RUNNER_TEMP/bazel-disk-cache"
+          fi
+
           python3 -u build-system/Make/Make.py \
             --bazelUserRoot="/private/var/tmp/_bazel_containerhost" \
+            $CACHE_ARGS \
             build \
             --configurationPath="$CONFIG_PATH" \
             --codesigningInformationPath="$CODESIGNING_DIR" \
@@ -147,25 +167,23 @@ jobs:
           unzip -l "$IPA" | head -n 30
           echo "IPA size: $(du -h "$IPA" | cut -f1)"
 
-      - name: Upload IPA and dSYM
-        uses: actions/upload-artifact@v4
-        with:
-          name: Telegram-ios-${{ env.APP_VERSION }}-${{ env.BUILD_NUMBER }}-${{ env.BUILD_CONFIGURATION }}
-          path: |
-            artifacts/Telegram.ipa
-            artifacts/Telegram.DSYMs.zip
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Create private release (opt-in)
-        if: vars.CREATE_RELEASE == 'true'
+      - name: Encrypt artifacts
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IPA_PASSWORD: ${{ secrets.IPA_PASSWORD }}
         run: |
           set -euo pipefail
-          gh release create "build-${BUILD_NUMBER}" \
-            "$GITHUB_WORKSPACE/artifacts/Telegram.ipa" \
-            "$GITHUB_WORKSPACE/artifacts/Telegram.DSYMs.zip" \
-            --title "${APP_NAME} ${APP_VERSION} (${BUILD_NUMBER})" \
-            --notes "Custom Telegram iOS build, min iOS ${MIN_IOS_VERSION}, ${BUILD_CONFIGURATION}" \
-            --prerelease
+          cd "$GITHUB_WORKSPACE/artifacts"
+          openssl enc -aes-256-cbc -pbkdf2 -salt -in Telegram.ipa -out Telegram.ipa.enc -pass env:IPA_PASSWORD
+          if [ -f Telegram.DSYMs.zip ]; then
+            openssl enc -aes-256-cbc -pbkdf2 -salt -in Telegram.DSYMs.zip -out Telegram.DSYMs.zip.enc -pass env:IPA_PASSWORD
+          fi
+          rm -f Telegram.ipa Telegram.DSYMs.zip
+          shasum -a 256 *.enc
+
+      - name: Upload encrypted artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Telegram-ios-${{ env.APP_VERSION }}-${{ env.BUILD_NUMBER }}-${{ env.BUILD_CONFIGURATION }}-enc
+          path: artifacts/*.enc
+          if-no-files-found: error
+          retention-days: 30

@@ -32,5 +32,6 @@ with open(sys.argv[1], "w", encoding="utf-8") as f:
     json.dump(config, f, indent=4)
     f.write("\n")
 
-print("Generated configuration:", {k: ("<set>" if k == "api_hash" else v) for k, v in config.items()})
+# Never print values: BUNDLE_ID / TEAM_ID / API_ID / API_HASH are GitHub Secrets.
+print("Generated configuration with keys:", ", ".join(config.keys()))
 PY
