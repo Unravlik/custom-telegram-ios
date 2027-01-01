@@ -45,7 +45,43 @@ if [ "$FOUND" -eq 0 ]; then
   exit 1
 fi
 
+# Derive TEAM_ID and BUNDLE_ID from the main (shortest, non-wildcard) application-identifier
+# in the provisioning profiles. Format: <TEAM_ID>.<BUNDLE_ID>[.ExtensionSuffix].
+# This avoids asking for the Apple Team ID separately and guarantees the config matches the profile.
+IDENTITY=$(python3 - "$TARGET_DIR/profiles" <<'PY'
+import glob
+import os
+import plistlib
+import subprocess
+import sys
+
+identifiers = []
+for path in glob.glob(os.path.join(sys.argv[1], "*.mobileprovision")):
+    raw = subprocess.check_output([
+        "openssl", "smime", "-inform", "der", "-verify", "-noverify", "-in", path
+    ])
+    plist = plistlib.loads(raw)
+    app_id = plist.get("Entitlements", {}).get("application-identifier", "")
+    if app_id and "." in app_id and not app_id.endswith(".*"):
+        identifiers.append(app_id)
+
+if not identifiers:
+    raise SystemExit("No valid application-identifier found in provisioning profiles")
+
+team_id, rest = min(identifiers, key=lambda s: len(s.split(".", 1)[1])).split(".", 1)
+print(team_id + "\t" + rest)
+PY
+)
+TEAM_ID="${IDENTITY%%$'\t'*}"
+BUNDLE_ID="${IDENTITY#*$'\t'}"
+
+# Keep these values out of public workflow logs (repo is public).
+echo "::add-mask::$TEAM_ID"
+echo "::add-mask::$BUNDLE_ID"
+echo "TEAM_ID=$TEAM_ID" >> "${GITHUB_ENV:?}"
+echo "BUNDLE_ID=$BUNDLE_ID" >> "$GITHUB_ENV"
+
 # Import certificates into a temporary keychain for codesign.
 (cd "$SOURCE_DIR" && python3 build-system/Make/ImportCertificates.py --path "$TARGET_DIR/certs")
 
-echo "Prepared $FOUND provisioning profiles and 1 certificate."
+echo "Prepared $FOUND provisioning profiles and 1 certificate; signing identity extracted from profile."

@@ -7,7 +7,8 @@
 ## Схема приватности и безлимита
 
 - **Репозиторий публичный** → GitHub-hosted macOS-раннеры бесплатны и безлимитны (в приватном репо на Free было бы ~200 macOS-минут/месяц, что хватает на 1–2 сборки). Публикация кода форка к тому же требуется README upstream.
-- **Все ключи и идентификаторы — только в GitHub Secrets**: `API_ID`, `API_HASH`, `BUNDLE_ID`, `TEAM_ID`, `.p12`, `.mobileprovision`, `IPA_PASSWORD`. Они вводятся в env раннера во время запуска и маскируются в логах; в файлах репо их нет.
+- **Все ключи и идентификаторы — только в GitHub Secrets**: `API_ID`, `API_HASH`, `.p12`, `.mobileprovision`, `IPA_PASSWORD`. Они вводятся в env раннера во время запуска и маскируются в логах; в файлах репо их нет.
+- `TEAM_ID` и `BUNDLE_ID` **не нужно указывать вручную**: CI сам извлекает их из `application-identifier` твоего `.mobileprovision` и маскирует в логах.
   > Важно: обычные GitHub Variables в публичном репо видны всем, поэтому в Variables лежат только несекретные дефолты.
 - **IPA не выкладывается открыто**: перед `upload-artifact` он шифруется `openssl aes-256-cbc -pbkdf2` паролем из `IPA_PASSWORD`, в артефакт попадает только `*.enc`.
 
@@ -34,13 +35,21 @@
 
 | Secret | Пояснение |
 |---|---|
-| `API_ID` / `API_HASH` | свои с https://my.telegram.org/apps |
-| `BUNDLE_ID` | свой bundle id, например `com.unravlik.customtg` |
-| `TEAM_ID` | Team ID из Apple Developer / сертификата |
+| `API_ID` / `API_HASH` | свои с https://my.telegram.org/apps (уже выставлены) |
 | `SIGNING_P12_BASE64` | base64 `.p12` (Apple Distribution / Enterprise / Development) |
-| `SIGNING_P12_PASSWORD` | пароль p12, если есть (CI переэкспортирует без пароля) |
+| `SIGNING_P12_PASSWORD` | пароль p12, если есть (CI переэкспортирует без пароля) — можно задать самому, не сообщая его агенту |
 | `SIGNING_PROFILES_BASE64` | base64 `.zip` со всеми `.mobileprovision` |
-| `IPA_PASSWORD` | пароль шифрования артефакта (придумать свой, не публиковать) |
+| `IPA_PASSWORD` | пароль шифрования артефакта (уже сгенерирован) |
+
+Задать секреты локально, не пересылая файлы и пароль:
+
+```powershell
+$p12 = [Convert]::ToBase64String([IO.File]::ReadAllBytes("cert.p12"))
+$p12 | gh secret set SIGNING_P12_BASE64
+$zip = [Convert]::ToBase64String([IO.File]::ReadAllBytes("profiles.zip"))
+$zip | gh secret set SIGNING_PROFILES_BASE64
+"123" | gh secret set SIGNING_P12_PASSWORD
+```
 
 Получить base64 на Windows (PowerShell):
 
