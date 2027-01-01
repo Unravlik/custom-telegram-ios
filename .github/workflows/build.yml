@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       configuration:
-        description: Build configuration
+        description: Build configuration (debug_arm64 is much faster for patch iteration)
         required: true
-        default: release_arm64
+        default: debug_arm64
         type: choice
         options:
-          - release_arm64
           - debug_arm64
+          - release_arm64
 concurrency:
   group: customtg-ios-build
   cancel-in-progress: true
@@ -98,13 +98,14 @@ jobs:
             "$SOURCE_DIR" "$GITHUB_WORKSPACE/generated-configuration.json"
           echo "CONFIG_PATH=$GITHUB_WORKSPACE/generated-configuration.json" >> "$GITHUB_ENV"
 
-      - name: Restore Bazel disk cache (opt-in)
-        if: vars.ENABLE_BAZEL_CACHE == 'true'
+      - name: Restore Bazel disk cache
+        if: vars.ENABLE_BAZEL_CACHE != 'false'
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/bazel-disk-cache
-          key: bazel-${{ env.UPSTREAM_REF }}-${{ github.run_id }}
+          key: bazel-${{ env.UPSTREAM_REF }}-${{ env.BUILD_CONFIGURATION }}-${{ github.run_id }}
           restore-keys: |
+            bazel-${{ env.UPSTREAM_REF }}-${{ env.BUILD_CONFIGURATION }}-
             bazel-${{ env.UPSTREAM_REF }}-
 
       - name: Build IPA (upstream fake-signing stage)
@@ -117,8 +118,8 @@ jobs:
           echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
 
           CACHE_ARGS=""
-          if [ -d "$RUNNER_TEMP/bazel-disk-cache" ]; then
-            CACHE_ARGS="--cacheDir=$RUNNER_TEMP/bazel-disk-cache"
+          if [ "${ENABLE_BAZEL_CACHE:-true}" != "false" ]; then
+            CACHE_ARGS="--cacheDir=$RUNNER_TEMP/bazel-disk-cache --experimental_disk_cache_gc_max_size=8G"
           fi
 
           python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
